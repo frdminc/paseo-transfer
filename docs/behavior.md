@@ -15,6 +15,8 @@ See the [README](../README.md) for installation and usage.
 
 Git-ignored files such as `.env`, dependencies, provider credentials, daemon credentials, repository config/hooks, terminals, schedules, workspace pins, and provider-specific launch settings stay on the source. Imported agents use the target host's provider configuration. Conversation text stays intact; only structural `cwd` fields are translated.
 
+A chat that switched providers (Paseo 0.19+) carries every provider's transcript. Paseo imports one provider session per chat, so the destination shows the chat from its current provider, opening with Paseo's summary of the earlier turns, plus each earlier provider's part as an archived chat titled "(earlier Claude part)" or "(earlier Codex part)".
+
 Unsupported providers or missing saved conversations block the transfer rather than silently dropping history. Submodules, repositories without a commit, Git subdirectory workspaces, unmerged Git indexes, escaping symlinks, and snapshots above **128 MiB / 20,000 files** are not supported.
 
 ## Verification and recovery

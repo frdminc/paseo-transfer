@@ -181,63 +181,115 @@ async function nativeSessions(
       throw new Error(
         "Stop the workspace’s running agents before transferring it.",
       );
-    const provider = record.provider;
-    const id = record.persistence?.sessionId;
-    if (!id) {
+    const handles = recordSessions(record);
+    if (!handles.length) {
       skipped.push(`${record.title ?? record.id}: no saved provider session`);
       continue;
     }
-    if (provider !== "claude" && provider !== "codex") {
-      skipped.push(
-        `${record.title ?? record.id}: ${provider} sessions are not supported`,
-      );
-      continue;
+    for (const handle of handles) {
+      const { provider, id } = handle;
+      if (provider !== "claude" && provider !== "codex") {
+        skipped.push(
+          `${record.title ?? record.id}: ${provider} sessions are not supported`,
+        );
+        continue;
+      }
+      if (!UUID.test(id)) throw new Error(`Invalid ${provider} session ID`);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      sessions.push({
+        ...handle,
+        provider,
+        files: await sessionFiles(provider, id, handle.title, workspace, () =>
+          sessions.reduce((n, s) => n + byteSize(s.files), 0),
+        ),
+      });
     }
-    if (!UUID.test(id)) throw new Error(`Invalid ${provider} session ID`);
-    if (seen.has(id)) continue;
-    seen.add(id);
-    let root: string;
-    let names: string[];
-    if (provider === "claude") {
-      root = path.join(
-        claudeHome(),
-        "projects",
-        claudeProjectDir(workspace.cwd),
-      );
-      names = [`${id}.jsonl`];
-      for (const sub of await filesBelow(path.join(root, id)))
-        names.push(path.relative(root, sub));
-    } else {
-      root = codexHome();
-      names = (await filesBelow(path.join(root, "sessions")))
-        .concat(await filesBelow(path.join(root, "archived_sessions")))
-        .filter((f) => path.basename(f).endsWith(`-${id}.jsonl`))
-        .map((f) => path.relative(root, f));
-    }
-    if (!names.length || !(await exists(path.join(root, names[0]))))
-      throw new Error(
-        `Cannot find ${provider} transcript for ${record.title ?? id}`,
-      );
-    const entries = [];
-    for (const name of names) {
-      entries.push(await readEntry(root, name));
-      if (
-        byteSize(entries) +
-          sessions.reduce((n, s) => n + byteSize(s.files), 0) >
-        MAX_BYTES
-      )
-        throw new Error("Conversations exceed the 128 MiB transfer limit.");
-    }
-    sessions.push({
-      id,
-      provider,
-      title: record.title ?? "",
-      labels: record.labels ?? {},
-      archived: !!record.archivedAt,
-      files: entries,
-    });
   }
   return { sessions, skipped };
+}
+/** A Paseo 0.19+ chat keeps one record across provider switches: `persistence` is the current
+ * provider session and `previousSessions` lists the earlier ones. Each transfers; earlier ones
+ * import archived, since Paseo imports one provider session per agent. */
+export function recordSessions(record: any): Array<{
+  provider: string;
+  id: string;
+  title: string;
+  labels: Record<string, string>;
+  archived: boolean;
+}> {
+  const title: string = record.title ?? "";
+  const labels = record.labels ?? {};
+  const current = record.persistence?.sessionId
+    ? {
+        provider: record.persistence.provider ?? record.provider,
+        id: record.persistence.sessionId,
+      }
+    : null;
+  const earlier: { provider: string; id: string }[] = [];
+  for (const p of record.previousSessions ?? []) {
+    const handle = { provider: p.provider, id: p.sessionId };
+    if (!handle.id) continue;
+    if (
+      current &&
+      handle.provider === current.provider &&
+      handle.id === current.id
+    )
+      continue;
+    if (
+      earlier.some((e) => e.provider === handle.provider && e.id === handle.id)
+    )
+      continue;
+    earlier.push(handle);
+  }
+  const named = (provider: string) =>
+    provider === "claude"
+      ? "Claude"
+      : provider === "codex"
+        ? "Codex"
+        : provider;
+  return [
+    ...earlier.map((h) => ({
+      ...h,
+      title: title ? `${title} (earlier ${named(h.provider)} part)` : "",
+      labels,
+      archived: true,
+    })),
+    ...(current
+      ? [{ ...current, title, labels, archived: !!record.archivedAt }]
+      : []),
+  ];
+}
+async function sessionFiles(
+  provider: "claude" | "codex",
+  id: string,
+  title: string,
+  workspace: Workspace,
+  otherBytes: () => number,
+) {
+  let root: string;
+  let names: string[];
+  if (provider === "claude") {
+    root = path.join(claudeHome(), "projects", claudeProjectDir(workspace.cwd));
+    names = [`${id}.jsonl`];
+    for (const sub of await filesBelow(path.join(root, id)))
+      names.push(path.relative(root, sub));
+  } else {
+    root = codexHome();
+    names = (await filesBelow(path.join(root, "sessions")))
+      .concat(await filesBelow(path.join(root, "archived_sessions")))
+      .filter((f) => path.basename(f).endsWith(`-${id}.jsonl`))
+      .map((f) => path.relative(root, f));
+  }
+  if (!names.length || !(await exists(path.join(root, names[0]))))
+    throw new Error(`Cannot find ${provider} transcript for ${title || id}`);
+  const entries = [];
+  for (const name of names) {
+    entries.push(await readEntry(root, name));
+    if (byteSize(entries) + otherBytes() > MAX_BYTES)
+      throw new Error("Conversations exceed the 128 MiB transfer limit.");
+  }
+  return entries;
 }
 export function claudeProjectDir(cwd: string) {
   const replaced = cwd.replace(/[^a-zA-Z0-9]/g, "-");
